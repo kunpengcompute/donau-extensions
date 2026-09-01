@@ -1,0 +1,178 @@
+<?xml version="1.0" encoding="utf-8"?>
+<jobCommands version="3" name="Custom Cluster Commands">
+  <environment>
+    <env name="RSM_HPC_JOBNAME">RSM</env>
+    <env name="RSM_HPC_PARSE_MARKER">START</env>
+  </environment>
+  <!-- 提交作业 -->
+  <submit>
+    <primaryCommand name="submit">
+      <application>
+        <pythonapp>%RSM_HPC_SCRIPTS_DIRECTORY%/submit_DONAU.py</pythonapp>
+      </application>
+    </primaryCommand>
+    <postcommands>
+      <command name="parseSubmit">
+        <properties>
+          <property name="MustRemainLocal">true</property>
+        </properties>
+        <application>
+          <pythonapp>%RSM_HPC_SCRIPTS_DIRECTORY_LOCAL%/donauParsing.py</pythonapp>
+        </application>
+        <arguments>
+          <arg>-submit</arg>
+          <arg>
+            <value>%RSM_HPC_PARSE_MARKER%</value>
+            <condition>
+              <env name="RSM_HPC_PARSE_MARKER">ANY_VALUE</env>
+            </condition>
+          </arg>
+        </arguments>
+        <outputs>
+          <variableName>RSM_HPC_OUTPUT_JOBID</variableName>
+        </outputs>
+      </command>
+    </postcommands>
+  </submit>
+  <!-- 杀掉作业 -->
+  <cancel>
+    <primaryCommand name="cancel">
+      <application>
+        <app>dkill</app>
+      </application>
+      <arguments>
+        <arg>%RSM_HPC_JOBID%</arg>
+      </arguments>
+    </primaryCommand>
+  </cancel>
+  <queryStatus>
+    <primaryCommand name="queryStatus">
+      <application>
+        <app>djob</app>
+      </application>
+      <arguments>
+        <arg>%RSM_HPC_JOBID%</arg>
+      </arguments>
+    </primaryCommand>
+    <postcommands>
+      <command name="parseStatus">
+        <properties>
+          <property name="MustRemainLocal">true</property>
+        </properties>
+        <application>
+          <pythonapp>%RSM_HPC_SCRIPTS_DIRECTORY_LOCAL%/donauParsing.py</pythonapp>
+        </application>
+        <arguments>
+          <arg>-status</arg>
+          <arg>
+            <value>%RSM_HPC_PARSE_MARKER%</value>
+            <condition>
+              <env name="RSM_HPC_PARSE_MARKER">ANY_VALUE</env>
+            </condition>
+          </arg>
+        </arguments>
+        <outputs>
+          <variableName>RSM_HPC_OUTPUT_STATUS</variableName>
+        </outputs>
+      </command>
+    </postcommands>
+  </queryStatus>
+  <!-- 获取所有活跃作业状态，输出值格式{job_id:[status, cores, queue, username, jobname]} -->
+  <getAllStatus>
+    <primaryCommand name="getAllStatus">
+      <application>
+        <app>
+          <value>djob</value>
+        </app>
+      </application>
+      <arguments>
+        <arg>-w</arg>
+      </arguments>
+    </primaryCommand>
+    <postcommands>
+      <command name="parseAllStatus">
+        <properties>
+          <property name="MustRemainLocal">true</property>
+        </properties>
+        <application>
+          <pythonapp>%RSM_HPC_SCRIPTS_DIRECTORY_LOCAL%/donauParsing.py</pythonapp>
+        </application>
+        <arguments>
+          <arg>-allstatus</arg>
+          <arg>
+            <value>%RSM_HPC_PARSE_MARKER%</value>
+            <condition>
+              <env name="RSM_HPC_PARSE_MARKER">ANY_VALUE</env>
+            </condition>
+          </arg>
+        </arguments>
+        <outputs>
+          <variableName>RSM_HPC_OUTPUT_GENERIC</variableName>
+        </outputs>
+      </command>
+    </postcommands>
+  </getAllStatus>
+  <!-- 查询队列是否存在 -->
+  <queryQueues>
+    <primaryCommand name="queryQueues">
+      <application>
+        <app>dqueue</app>
+      </application>
+      <arguments>
+        <arg>%RSM_HPC_QUEUE%</arg>
+      </arguments>
+    </primaryCommand>
+    <postcommands>
+      <command name="checkQueueExists">
+        <properties>
+          <property name="MustRemainLocal">true</property>
+        </properties>
+        <application>
+          <pythonapp>%RSM_HPC_SCRIPTS_DIRECTORY_LOCAL%/donauParsing.py</pythonapp>
+        </application>
+        <arguments>
+          <arg>-queues</arg>
+          <arg>
+            <value>%RSM_HPC_PARSE_MARKER%</value>
+            <condition>
+              <env name="RSM_HPC_PARSE_MARKER">ANY_VALUE</env>
+            </condition>
+          </arg>
+        </arguments>
+        <outputs>
+          <variableName>RSM_HPC_OUTPUT_QUEUE_DEFINED</variableName>
+        </outputs>
+      </command>
+    </postcommands>
+  </queryQueues>
+  <!-- 查询所有队列名称集合 -->
+  <getAllQueues>
+    <primaryCommand name="getAllQueues">
+      <application>
+        <app>dqueue</app>
+      </application>
+    </primaryCommand>
+    <postcommands>
+      <command name="parseQueueList">
+        <properties>
+          <property name="MustRemainLocal">true</property>
+        </properties>
+        <application>
+          <pythonapp>%RSM_HPC_SCRIPTS_DIRECTORY_LOCAL%/donauParsing.py</pythonapp>
+        </application>
+        <arguments>
+          <arg>-allqueues</arg>
+          <arg>
+            <value>%RSM_HPC_PARSE_MARKER%</value>
+            <condition>
+              <env name="RSM_HPC_PARSE_MARKER">ANY_VALUE</env>
+            </condition>
+          </arg>
+        </arguments>
+        <outputs>
+          <variableName>RSM_HPC_OUTPUT_GENERIC</variableName>
+        </outputs>
+      </command>
+    </postcommands>
+  </getAllQueues>
+</jobCommands>
