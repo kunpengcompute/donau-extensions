@@ -1,7 +1,6 @@
 #!/bin/bash
 # 注: 作业 host 级别的 prehoook, 主要功能包括：
-# 1) 清理作业执行环境中的缓存
-# 2) 设置DDR和OCM大页内存
+# 1) 设置DDR和OCM大页内存
 #
 # 用法: 在作业提交时使用 dsub --env "key=value;key1=value1..." 指定
 #   如: dsub --env "DDR_64K=4;OCM_2M=10" [其他参数]

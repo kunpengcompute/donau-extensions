@@ -48,13 +48,13 @@ cp scripts/*.sh /share/hosthook/
 
 ### 4.3 设置目录属主
 
-将共享目录及子目录权限属主设置为 root:root：
+将共享目录及子目录权限属主设置为root:root。
 
 ```
 chown -R root:root /share/hosthook
 ```
 
-如脚本需要直接执行，请按实际需要赋予执行权限，例如：
+请修改所有的脚本权限为500（其他权限类型会报错）。
 
 ```
 chmod 500 /share/hosthook/*.sh
@@ -123,13 +123,13 @@ dsub --env "DROP_CACHE=true;DDR_64K=4;OCM_2M=10" cmd
 
 相关参数说明请参见“可选参数表”。
 
-### 示例 3：作业执行前不做任何操作
+### 示例 3：作业执行前不做任何处理，作业执行完成后，默认配置下会自动清理 cache
 
 ```
 dsub -x job cmd
 ```
 
-> **说明**：未指定大页及 DROP_CACHE 环境变量，按默认行为执行，不设置大页、不清理 cache。-x job表示节点独占作业。
+> **说明**：未指定大页及 DROP_CACHE 环境变量，按默认行为执行，不设置大页。-x job表示节点独占作业。
 
 ### 环境变量大小写示例
 
@@ -142,17 +142,17 @@ dsub --env "DDR_2M=10;OCM_64K=10" cmd
 
 ## 6. 可选参数表
 
-|参数类别|	参数|	数据类型|	默认值|	描述|
-|------|------|------|------|------|
-|DDR 大页数量|	DDR_64K|	Integer|	空，不设置|	64K DDR 大页数量|
-|DDR 大页数量|	DDR_2M|	Integer	|空，不设置|	2M DDR 大页数量|
-|DDR 大页数量|	DDR_32M|	Integer	|空，不设置|	32M DDR 大页数量|
-|DDR 大页数量|	DDR_1G|	Integer|	空，不设置|	1G DDR 大页数量|
-|OCM 大页数量|	OCM_64K|	Integer|	空，不设置|	64K OCM 大页数量|
-|OCM 大页数量|	OCM_2M|	Integer|	空，不设置|	2M OCM 大页数量|
-|OCM 大页数量|	OCM_32M|	Integer|	空，不设置|	32M OCM 大页数量|
-|节点掩码	|DDR_NODE_MASK|	Integer|	空，表示设置 0-15 所有 DDR node|	节点掩码|
-|清理 cache|	DROP_CACHE|	Boolean	|false，不清理|	是否清理 cache|
+|参数类别|	参数|	数据类型| 	默认值                     |	描述|
+|------|------|------|--------------------------|------|
+|DDR 大页数量|	DDR_64K|	Integer| 	空：不设置                   |	64K DDR 大页数量|
+|DDR 大页数量|	DDR_2M|	Integer	| 空：不设置                    |	2M DDR 大页数量|
+|DDR 大页数量|	DDR_32M|	Integer	| 空：不设置                    |	32M DDR 大页数量|
+|DDR 大页数量|	DDR_1G|	Integer| 	空：不设置                   |	1G DDR 大页数量|
+|OCM 大页数量|	OCM_64K|	Integer| 	空：不设置                   |	64K OCM 大页数量|
+|OCM 大页数量|	OCM_2M|	Integer| 	空：不设置                   |	2M OCM 大页数量|
+|OCM 大页数量|	OCM_32M|	Integer| 	空：不设置                   |	32M OCM 大页数量|
+|节点掩码	|DDR_NODE_MASK|	Integer| 	空：表示设置 0-15 所有 DDR node |	节点掩码|
+|清理 cache|	DROP_CACHE|	Boolean	| ture：清理                  |	是否清理 cache|
 
 ## 7. 验证与排查
 
