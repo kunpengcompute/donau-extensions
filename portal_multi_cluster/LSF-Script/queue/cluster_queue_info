@@ -1,0 +1,705 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+import sys
+import os
+import json
+import re
+import subprocess
+
+#{
+#    "clusterName": "lsfcluster",
+#    "status": "RUNNING",
+#    "queuesInfo": {
+#        "normal": {
+#            "status": [
+#                "OPEN",
+#                "ACTIVE"
+#            ],
+#            "userGroups": [],
+#            "users": [
+#                "*"
+#            ],
+#            "closeFullNodes": 0,
+#            "totalMemory": 0,
+#            "pendingJobsCount": 6,
+#            "okNodes": 0,
+#            "availableMemory": 0,
+#            "availableCpus": 0,
+#            "totalNodes": 0,
+#            "architecture": "",
+#            "totalCpus": 0,
+#            "maxResource": {
+#                "mem": 0,
+#                "gpu": 0,
+#                "cpu": 0
+#            }
+#        }
+#    },
+#    "clusterType": "LSF"
+#}
+
+PY2 = sys.version_info[0] < 3
+
+
+def to_native(data):
+    # py3: subprocess 返回 bytes，解码为 str 以匹配 str 正则；py2: 保持原生字节串
+    if data is None:
+        return data
+    if PY2:
+        return data
+    if isinstance(data, bytes):
+        return data.decode("utf-8", "replace")
+    return data
+
+
+def output_json(obj):
+    text = json.dumps(obj, indent=4, ensure_ascii=False)
+    if PY2 and isinstance(text, unicode):  # noqa: F821
+        text = text.encode("utf-8")
+    return text
+
+
+def run_cmd(cmd):
+    # 执行前先加载 LSF 环境变量
+    full_cmd = "source @SCHEDULER_PROFILE_PATH@; " + cmd
+    p = subprocess.Popen(
+        full_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        shell=True,
+        executable="/bin/bash"
+    )
+    out, _ = p.communicate()
+    return to_native(out)
+
+def parse_mem_value(val):
+    if val is None:
+        return None
+    val = val.strip()
+    m = re.match(r'^(\d+(?:\.\d+)?)\s*([KkMmGgTt]?)B?$', val)
+    if not m:
+        try:
+            return float(val)
+        except Exception:
+            return None
+    num = float(m.group(1))
+    unit = m.group(2).upper()
+    if unit == 'K':
+        return num / 1024.0
+    elif unit == 'M' or unit == '':
+        return num
+    elif unit == 'G':
+        return num * 1024.0
+    elif unit == 'T':
+        return num * 1024.0 * 1024.0
+    return num
+
+
+def normalize_arch(raw_type):
+    t = raw_type.upper()
+    if "X86_64" in t or "X8664" in t or "AMD64" in t or "EM64T" in t:
+        return "x86_64"
+    if "LINUXX86" in t or "LINUX86" in t or "SLINUX" in t:
+        return "x86_64"
+    if "ARM64" in t or "AARCH64" in t or "ARMV8" in t:
+        return "aarch64"
+    if "ARM" in t:
+        return "aarch64"
+    return raw_type
+
+
+def is_field_line(line):
+    stripped = line.strip()
+    if not stripped:
+        return False
+    return bool(re.match(r'^[A-Z_]+\s*:', stripped))
+
+
+def parse_bqueues_long(queue_name):
+    text = run_cmd("bqueues -l %s" % queue_name)
+
+    info = {
+        "status_raw": [],
+        "users": [],
+        "user_groups": [],
+        "hosts_raw": [],
+        "pend": 0
+    }
+
+    in_users = False
+    in_user_groups = False
+    in_hosts = False
+    status_extracted = False
+    pend_col = None
+
+    def add_names(body, target):
+        for n in body.split():
+            n = n.strip().rstrip("/")
+            if n:
+                target.append(n)
+
+    for line in text.splitlines():
+        stripped = line.strip()
+
+        if not stripped:
+            in_users = False
+            in_user_groups = False
+            in_hosts = False
+            continue
+
+        words = line.split()
+
+        # 统计表头：含 PRIO / NJOBS / PEND 时，动态定位 PEND 列下标（不写死位置）
+        if pend_col is None and "PEND" in words and "NJOBS" in words and "PRIO" in words:
+            pend_col = words.index("PEND")
+            continue
+
+        if not status_extracted:
+            if len(words) >= 3 and words[0].isdigit() and words[1].isdigit():
+                raw = words[2]
+                info["status_raw"] = [
+                    s.strip()
+                    for s in re.split(r'[:/]', raw)
+                    if s.strip()
+                ]
+                # 统计行与表头 token 数一致（STATUS、各 - 均为单 token），按 PEND 表头下标取列值
+                if pend_col is not None and pend_col < len(words):
+                    try:
+                        info["pend"] = int(words[pend_col])
+                    except Exception:
+                        info["pend"] = 0
+                status_extracted = True
+                continue
+
+        # 兜底：个别版本单独输出形如 "PEND : N" 的行
+        m_pend = re.search(r'\bPEND\b\s*[:\s]\s*(\d+)', line)
+        if m_pend:
+            info["pend"] = int(m_pend.group(1))
+            continue
+
+        if re.match(r'^\s*USERS:\s', line):
+            in_users = True
+            in_user_groups = False
+            in_hosts = False
+            body = line.split(":", 1)[1].strip()
+            if body:
+                add_names(body, info["users"])
+            continue
+
+        if re.match(r'^\s*USER_GROUPS:\s', line):
+            in_users = False
+            in_user_groups = True
+            in_hosts = False
+            body = line.split(":", 1)[1].strip()
+            if body:
+                add_names(body, info["user_groups"])
+            continue
+
+        if re.match(r'^\s*HOSTS:\s', line):
+            in_users = False
+            in_user_groups = False
+            in_hosts = True
+            body = line.split(":", 1)[1].strip()
+            if body:
+                info["hosts_raw"] = [h.strip() for h in body.split() if h.strip()]
+            continue
+
+        if in_users and not is_field_line(line):
+            add_names(stripped, info["users"])
+            continue
+
+        if in_user_groups and not is_field_line(line):
+            add_names(stripped, info["user_groups"])
+            continue
+
+        if in_hosts and not is_field_line(line):
+            info["hosts_raw"].extend([h.strip() for h in stripped.split() if h.strip()])
+            continue
+
+        if is_field_line(line):
+            in_users = False
+            in_user_groups = False
+            in_hosts = False
+
+    if info["users"] == ["all"]:
+        info["users"] = ["*"]
+
+    return info
+
+
+def expand_hosts(hosts_raw):
+    expanded = []
+    for item in hosts_raw:
+        if item == "all":
+            all_hosts = get_all_hosts()
+            for h in all_hosts:
+                if h not in expanded:
+                    expanded.append(h)
+        elif item.startswith("@"):
+            out = run_cmd("bmgroup -r %s" % item)
+            for line in out.splitlines():
+                parts = line.split()
+                for p in parts[1:]:
+                    if p not in expanded:
+                        expanded.append(p)
+        else:
+            if item not in expanded:
+                expanded.append(item)
+    return expanded
+
+
+def get_all_hosts_from_bhosts():
+    out = run_cmd("bhosts")
+    hosts = []
+    header_seen = False
+    for line in out.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not header_seen:
+            if re.match(r'^\s*HOST_NAME\s+STATUS', line):
+                header_seen = True
+            continue
+        parts = line.split()
+        if parts:
+            hosts.append(parts[0])
+    return hosts
+
+
+def get_all_hosts_from_lshosts():
+    out = run_cmd("lshosts -w")
+    hosts = []
+    header_seen = False
+    for line in out.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not header_seen:
+            if re.match(r'^\s*HOST_NAME', line):
+                header_seen = True
+            continue
+        parts = line.split()
+        if parts:
+            hosts.append(parts[0])
+    return hosts
+
+
+def get_all_hosts():
+    hosts = get_all_hosts_from_bhosts()
+    if not hosts:
+        hosts = get_all_hosts_from_lshosts()
+    return hosts
+
+
+def get_all_queues():
+    out = run_cmd("bqueues")
+    queues = []
+    header_seen = False
+    for line in out.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not header_seen:
+            if re.match(r'^\s*QUEUE_NAME\s+', line):
+                header_seen = True
+            continue
+        parts = line.split()
+        if parts:
+            queues.append(parts[0])
+    return queues
+
+
+def parse_bhosts(hosts):
+    if not hosts:
+        return {}
+    cmd = "bhosts %s" % " ".join(hosts)
+    text = run_cmd(cmd)
+    host_map = {}
+    header_seen = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not header_seen:
+            if re.match(r'^\s*HOST_NAME\s+STATUS', line):
+                header_seen = True
+            continue
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        host_name = parts[0]
+        status = parts[1]
+        def to_int(v):
+            try:
+                return int(v)
+            except Exception:
+                return 0
+        max_val = to_int(parts[3])
+        run_val = to_int(parts[5]) if len(parts) > 5 else 0
+        host_map[host_name] = {
+            "status": status,
+            "max": max_val,
+            "run": run_val
+        }
+    return host_map
+
+
+def parse_lsload(hosts):
+    if not hosts:
+        return {}
+    cmd = "lsload %s" % " ".join(hosts)
+    text = run_cmd(cmd)
+    load_map = {}
+    header_seen = False
+    col_index = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not header_seen:
+            if re.match(r'^\s*HOST_NAME\s+STATUS', line):
+                header_seen = True
+                cols = line.split()
+                for idx, name in enumerate(cols):
+                    col_index[name.lower()] = idx
+            continue
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        host_name = parts[0]
+        status = parts[1]
+        mem_idx = None
+        for key in ("mem", "mb", "total_mem", "totmem", "maxmem"):
+            if key in col_index:
+                mem_idx = col_index[key]
+                break
+        reserved_mem_idx = col_index.get("reserved_mem")
+        ncpus_idx = col_index.get("ncpus")
+        mem_val = None
+        reserved_mem_val = None
+        ncpus_val = None
+        if mem_idx is not None and mem_idx < len(parts):
+            mem_val = parse_mem_value(parts[mem_idx])
+        if reserved_mem_idx is not None and reserved_mem_idx < len(parts):
+            reserved_mem_val = parse_mem_value(parts[reserved_mem_idx])
+        if ncpus_idx is not None and ncpus_idx < len(parts):
+            try:
+                ncpus_val = int(float(parts[ncpus_idx]))
+            except Exception:
+                ncpus_val = None
+        load_map[host_name] = {
+            "status": status,
+            "mem": mem_val,
+            "reserved_mem": reserved_mem_val,
+            "ncpus": ncpus_val
+        }
+    return load_map
+
+
+def get_host_ncpus_from_lshosts(hosts):
+    if not hosts:
+        return {}
+    cmd = "lshosts -w %s" % " ".join(hosts)
+    text = run_cmd(cmd)
+    ncpus_map = {}
+    header_seen = False
+    ncpus_idx = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not header_seen:
+            if re.match(r'^\s*HOST_NAME', line):
+                header_seen = True
+                cols = line.split()
+                for idx, name in enumerate(cols):
+                    if name.lower() == "ncpus":
+                        ncpus_idx = idx
+                continue
+            continue
+        parts = line.split()
+        if ncpus_idx is not None and ncpus_idx < len(parts):
+            try:
+                ncpus_map[parts[0]] = int(float(parts[ncpus_idx]))
+            except Exception:
+                pass
+    return ncpus_map
+
+
+def get_host_maxmem_from_lshosts(hosts):
+    if not hosts:
+        return {}
+    cmd = "lshosts -w %s" % " ".join(hosts)
+    text = run_cmd(cmd)
+    mem_map = {}
+    header_seen = False
+    mem_idx = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not header_seen:
+            if re.match(r'^\s*HOST_NAME', line):
+                header_seen = True
+                cols = line.split()
+                for idx, name in enumerate(cols):
+                    if name.lower() == "maxmem":
+                        mem_idx = idx
+                continue
+            continue
+        parts = line.split()
+        if mem_idx is not None and mem_idx < len(parts):
+            val = parse_mem_value(parts[mem_idx])
+            if val is not None:
+                mem_map[parts[0]] = val
+    return mem_map
+
+
+def get_host_gpus(hosts):
+    # bhosts -gpus 输出节点 GPU 总数（GPU_TOTAL 列），旧版不支持时返回空字典
+    if not hosts:
+        return {}
+    cmd = "bhosts -gpus %s" % " ".join(hosts)
+    text = run_cmd(cmd)
+    gpus_map = {}
+    header_seen = False
+    gpu_idx = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not header_seen:
+            if re.match(r'^\s*HOST_NAME', line):
+                header_seen = True
+                cols = line.split()
+                for idx, name in enumerate(cols):
+                    if name.lower().startswith("gpu"):
+                        gpu_idx = idx
+                        break
+            continue
+        parts = line.split()
+        if gpu_idx is not None and gpu_idx < len(parts):
+            try:
+                gpus_map[parts[0]] = int(float(parts[gpu_idx]))
+            except Exception:
+                pass
+    return gpus_map
+
+
+def get_cluster_name():
+    out = run_cmd("lsid")
+    for line in out.splitlines():
+        m = re.match(r'^My\s+cluster\s+name\s+is\s+(.+)', line, re.IGNORECASE)
+        if m:
+            return m.group(1).strip()
+    cluster = os.environ.get("LSB_CLUSTERNAME")
+    if cluster:
+        return cluster
+    return "BatchCluster1"
+
+
+def get_cluster_status():
+    # LSF 无集群状态查询命令，以 lsid 是否可正常返回作为集群可用性判断，对齐 Donau 集群 status 字段
+    out = run_cmd("lsid")
+    if out and out.strip():
+        return "RUNNING"
+    return "UNAVAILABLE"
+
+
+def get_queue_architecture(hosts):
+    # 取队列 HOSTS 绑定主机全集（含不可用节点）的架构，对齐 Donau nodeArchitecture 语义
+    archs = set()
+    header_seen = False
+    type_idx = None
+    if hosts:
+        cmd = "lshosts -w %s" % " ".join(hosts)
+    else:
+        cmd = "lshosts -w"
+    text = run_cmd(cmd)
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not header_seen:
+            if re.match(r'^\s*HOST_NAME', line):
+                header_seen = True
+                cols = line.split()
+                for idx, name in enumerate(cols):
+                    if name.lower() == "type":
+                        type_idx = idx
+                continue
+            continue
+        parts = line.split()
+        if type_idx is not None and type_idx < len(parts):
+            raw_type = parts[type_idx]
+            archs.add(normalize_arch(raw_type))
+    if not archs:
+        return ""
+    return ",".join(sorted(archs))
+
+
+def collect_queue_info(queue_name):
+    qinfo = parse_bqueues_long(queue_name)
+
+    # 队列状态统一转换为大写（Open -> OPEN, Active -> ACTIVE）
+    status_raw = [s.upper() for s in qinfo["status_raw"]]
+    if not status_raw:
+        status_raw = ["Unknown"]
+
+    has_open = any("OPEN" in s for s in status_raw)
+    has_active = any("ACTIVE" in s for s in status_raw)
+    if not has_open or not has_active:
+        return None
+
+    hosts_raw = qinfo["hosts_raw"]
+    if not hosts_raw:
+        hosts_raw = ["all"]
+
+    real_hosts = expand_hosts(hosts_raw)
+
+    bhosts_map = parse_bhosts(real_hosts)
+    lsload_map = parse_lsload(real_hosts)
+    lshosts_ncpus = get_host_ncpus_from_lshosts(real_hosts)
+    lshosts_mem = get_host_maxmem_from_lshosts(real_hosts)
+
+    total_nodes = 0
+    total_cpus = 0
+    available_cpus = 0
+    total_memory = 0.0
+    available_memory = 0.0
+    ok_nodes = 0
+    close_full_nodes = 0
+    max_cpu = 0
+    max_mem = 0
+    max_gpu = 0
+
+    gpus_map = get_host_gpus(real_hosts)
+    valid_hosts = []
+
+    for host in real_hosts:
+        bh = bhosts_map.get(host)
+        if not bh:
+            continue
+        # OK 与 CLOSE_FULL(closed_full) 节点纳入统计，其余状态跳过
+        if bh["status"] not in ("ok", "closed_full"):
+            continue
+        valid_hosts.append(host)
+
+        max_slots = bh["max"]
+        run_slots = bh["run"]
+
+        ll = lsload_map.get(host, {})
+
+        node_cpus = ll.get("ncpus")
+        if node_cpus is None:
+            node_cpus = lshosts_ncpus.get(host)
+        if node_cpus is None:
+            node_cpus = max_slots
+
+        node_mem_mb = ll.get("mem")
+        if node_mem_mb is None:
+            node_mem_mb = lshosts_mem.get(host)
+
+        node_reserved_mem_mb = ll.get("reserved_mem")
+
+        # 单节点总内存：优先 lshosts maxmem，其次 lsload mem
+        node_total_mem = None
+        total_mem_from_lshosts = lshosts_mem.get(host)
+        if total_mem_from_lshosts is not None:
+            node_total_mem = total_mem_from_lshosts
+        elif node_mem_mb is not None:
+            node_total_mem = node_mem_mb
+
+        if bh["status"] == "ok":
+            ok_nodes += 1
+            total_cpus += node_cpus
+            available_cpus += max(0, node_cpus - run_slots)
+
+            if node_mem_mb is not None:
+                available_memory += node_mem_mb
+                if node_reserved_mem_mb is not None:
+                    available_memory -= node_reserved_mem_mb
+
+            if node_total_mem is not None:
+                total_memory += node_total_mem
+        else:
+            close_full_nodes += 1
+
+        # 单节点最大承载规格：OK + CLOSE_FULL 节点集合内取最大
+        if node_cpus is not None:
+            max_cpu = max(max_cpu, node_cpus)
+        if node_total_mem is not None:
+            max_mem = max(max_mem, node_total_mem)
+        max_gpu = max(max_gpu, gpus_map.get(host, 0))
+
+    # 架构按可用节点（OK+CLOSE_FULL）过滤；无可用节点时返回空串，与 Donau 侧一致
+    if valid_hosts:
+        architecture = get_queue_architecture(valid_hosts)
+    else:
+        architecture = ""
+
+    # totalNodes 与 Donau nodeSum.totalNodes 口径对齐：纳入统计的节点总数（OK + CLOSE_FULL）
+    total_nodes = ok_nodes + close_full_nodes
+
+    return {
+        "users": qinfo["users"],
+        "userGroups": qinfo["user_groups"],
+        "architecture": architecture,
+        "totalNodes": total_nodes,
+        "okNodes": ok_nodes,
+        "closeFullNodes": close_full_nodes,
+        "totalCpus": total_cpus,
+        "availableCpus": available_cpus,
+        "totalMemory": int(total_memory),
+        "availableMemory": int(available_memory),
+        "pendingJobsCount": qinfo["pend"],
+        "maxResource": {
+            "cpu": max_cpu,
+            "mem": int(max_mem),
+            "gpu": max_gpu
+        },
+        "status": status_raw
+    }
+
+
+def main():
+    if len(sys.argv) < 2:
+        queue_names = get_all_queues()
+    else:
+        queue_names = sys.argv[1:]
+
+    cluster_name = get_cluster_name()
+    cluster_status = get_cluster_status()
+
+    if not queue_names:
+        print(output_json({
+            "clusterName": cluster_name,
+            "clusterType": "LSF",
+            "status": cluster_status,
+            "queuesInfo": {}
+        }))
+        sys.exit(0)
+
+    queues_info = {}
+    for qname in queue_names:
+        # 单队列查询异常不影响其他队列，与 Donau 侧"坏队列跳过、其余正常返回"语义对齐
+        try:
+            info = collect_queue_info(qname)
+        except Exception:
+            info = None
+        if info is not None:
+            queues_info[qname] = info
+
+    result = {
+        "clusterName": cluster_name,
+        "clusterType": "LSF",
+        "status": cluster_status,
+        "queuesInfo": queues_info
+    }
+
+    print(output_json(result))
+
+
+if __name__ == "__main__":
+    main()
